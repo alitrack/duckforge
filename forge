@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# DuckForge CLI — the glue between Duckle, DuckQuery, and Shaper
+set -euo pipefail
+
+FORGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FORGE_ROOT="$(cd "$FORGE_DIR/.." && pwd)"
+
+usage() {
+    cat <<EOF
+DuckForge — forge a complete DuckDB data stack from three tools.
+
+Usage:
+  forge init        Initialize a new DuckForge project
+  forge up          Start DuckQuery + Shaper via docker compose
+  forge down        Stop all services
+  forge refresh     After Duckle runs a pipeline: refresh metadata + redeploy dashboards
+  forge sql2dash    Convert a DuckQuery SQL query into a Shaper .dashboard.sql file
+  forge status      Show running services and data stats
+
+EOF
+}
+
+cmd_init() {
+    echo "🔨 Initializing DuckForge project..."
+    mkdir -p pipelines queries dashboards data
+    if [ ! -f .duckforge.yaml ]; then
+        cp "$FORGE_DIR/../.duckforge.yaml.template" .duckforge.yaml 2>/dev/null || {
+            cat > .duckforge.yaml <<'YAML'
+duckdb_path: ./data/warehouse.duckdb
+pipelines_dir: ./pipelines/
+queries_dir: ./queries/
+dashboards_dir: ./dashboards/
+duckquery:
+  port: 48001
+  data_dir: ./data/
+shaper:
+  port: 5454
+  data_dir: ./data/
+YAML
+        }
+    fi
+    echo "  ✓ Created .duckforge.yaml"
+    echo "  ✓ Created: pipelines/ queries/ dashboards/ data/"
+    echo ""
+    echo "  Next: "
+    echo "    1. Place Duckle pipeline files in pipelines/"
+    echo "    2. Run 'forge up' to start DuckQuery + Shaper"
+    echo "    3. Open Duckle desktop app → point workspace to: $(pwd)/pipelines/"
+    echo "       Duckle output → $(pwd)/data/warehouse.duckdb"
+}
+
+cmd_up() {
+    echo "🚀 Starting DuckQuery + Shaper..."
+    docker compose up -d
+    echo ""
+    echo "  DuckQuery : http://localhost:48000  (SQL workbench)"
+    echo "  Shaper    : http://localhost:5454   (dashboards)"
+    echo "  Data      : $(pwd)/data/warehouse.duckdb"
+    echo ""
+    echo "  Duckle (desktop): open on host, point to $(pwd)/pipelines/"
+}
+
+cmd_down() {
+    docker compose down
+    echo "✓ All services stopped."
+}
+
+cmd_refresh() {
+    DQ_PORT="${DUCKQUERY_PORT:-48001}"
+    SHAPER_PORT="${SHAPER_PORT:-5454}"
+
+    echo "🔄 Refreshing pipeline..."
+
+    # 1. Refresh DuckQuery metadata (so new tables from Duckle appear)
+    echo "  → Refreshing DuckQuery metadata..."
+    curl -s -X POST "http://localhost:${DQ_PORT}/api/duckdb/refresh-metadata" \
+        || echo "  ⚠ DuckQuery refresh failed (is it running?)"
+
+    # 2. Redeploy Shaper dashboards
+    DASH_DIR="$(pwd)/dashboards"
+    if ls "$DASH_DIR"/*.dashboard.sql &>/dev/null; then
+        echo "  → Redeploying Shaper dashboards..."
+        for f in "$DASH_DIR"/*.dashboard.sql; do
+            echo "    $(basename "$f")"
+        done
+        echo "  💡 Run: cd dashboards && shaper deploy"
+        echo "     (or if using shaper CLI inside container:)"
+        echo "     docker exec duckforge-shaper shaper deploy"
+    else
+        echo "  ⚠ No .dashboard.sql files found in dashboards/"
+    fi
+
+    echo "✓ Refresh complete."
+}
+
+cmd_sql2dash() {
+    SQL_FILE="${1:-}"
+    if [ -z "$SQL_FILE" ]; then
+        echo "Usage: forge sql2dash <query.sql> [chart_type] [title]"
+        echo ""
+        echo "  Converts a DuckQuery SQL query into a Shaper .dashboard.sql file"
+        echo "  by adding chart type annotations (::BARCHART, ::XAXIS, ::LABEL, etc.)"
+        echo ""
+        echo "  Example:"
+        echo "    forge sql2dash queries/weekly_users.sql line 'Weekly Active Users'"
+        exit 1
+    fi
+
+    CHART_TYPE="${2:-line}"
+    TITLE="${3:-Dashboard}"
+
+    OUTPUT="dashboards/$(basename "$SQL_FILE" .sql).dashboard.sql"
+
+    echo "🔧 Converting SQL → Shaper dashboard..."
+    echo "  Input:  $SQL_FILE"
+    echo "  Chart:  $CHART_TYPE"
+    echo "  Title:  $TITLE"
+    echo "  Output: $OUTPUT"
+
+    python3 "$FORGE_DIR/scripts/sql2dashboard.py" \
+        --input "$SQL_FILE" \
+        --chart-type "$CHART_TYPE" \
+        --title "$TITLE" \
+        --output "$OUTPUT"
+
+    echo "  ✓ Dashboard file created."
+    echo ""
+    echo "  Preview: cd dashboards && shaper preview $(basename "$OUTPUT")"
+}
+
+cmd_status() {
+    echo "📊 DuckForge Status"
+    echo "===================="
+
+    # Docker services
+    echo ""
+    echo "Services:"
+    docker compose ps --format "table {{.Name}}\t{{.Status}}" 2>/dev/null || echo "  (docker compose not running)"
+
+    # DuckDB file
+    echo ""
+    DUCKDB_FILE="./data/warehouse.duckdb"
+    if [ -f "$DUCKDB_FILE" ]; then
+        echo "DuckDB: $(du -h "$DUCKDB_FILE" | cut -f1) — $(pwd)/data/warehouse.duckdb"
+
+        # Count tables (using DuckDB CLI if available)
+        if command -v duckdb &>/dev/null; then
+            TABLE_COUNT=$(duckdb -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='main'" "$DUCKDB_FILE" 2>/dev/null | tail -1 | tr -d ' ')
+            echo "Tables: $TABLE_COUNT"
+        fi
+    else
+        echo "DuckDB: not yet created (will be created when data arrives)"
+    fi
+
+    # Dashboard count
+    DASH_COUNT=$(ls dashboards/*.dashboard.sql 2>/dev/null | wc -l)
+    echo "Dashboards: $DASH_COUNT"
+
+    # Pipeline count
+    PIPE_COUNT=$(ls pipelines/* 2>/dev/null | wc -l)
+    echo "Pipelines: $PIPE_COUNT"
+}
+
+# ─── Main ───────────────────────────────────────────
+case "${1:-}" in
+    init)       cmd_init ;;
+    up)         cmd_up ;;
+    down)       cmd_down ;;
+    refresh)    cmd_refresh ;;
+    sql2dash)   shift; cmd_sql2dash "$@" ;;
+    status)     cmd_status ;;
+    *)          usage ;;
+esac

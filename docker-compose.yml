@@ -1,0 +1,41 @@
+version: "3.8"
+
+services:
+  # ── DuckQuery: AI-powered SQL workbench ──
+  duckquery:
+    image: duckquery/duckdb-query:latest
+    container_name: duckforge-query
+    ports:
+      - "48000:48000"  # frontend
+      - "48001:48001"  # API
+    volumes:
+      - ./data:/app/data                          # Shared DuckDB data
+      - ./queries:/app/queries                    # Saved queries
+      - ./duckquery-config.yaml:/app/config.yaml  # Override config
+    environment:
+      - DUCKDB_PATH=/app/data/warehouse.duckdb
+    restart: unless-stopped
+
+  # ── Shaper: SQL-first dashboard engine ──
+  shaper:
+    image: taleshape/shaper:latest
+    container_name: duckforge-shaper
+    ports:
+      - "5454:5454"
+    volumes:
+      - ./data:/data                              # Shared DuckDB data
+      - ./dashboards:/dashboards                  # .dashboard.sql files
+    command:
+      - "--dir=/data"
+    restart: unless-stopped
+
+  # Optional: Nginx reverse proxy to serve both on port 80
+  # nginx:
+  #   image: nginx:alpine
+  #   ports:
+  #     - "80:80"
+  #   volumes:
+  #     - ./nginx.conf:/etc/nginx/conf.d/default.conf
+  #   depends_on:
+  #     - duckquery
+  #     - shaper

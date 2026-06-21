@@ -1,0 +1,30 @@
+# DuckForge: .duckforge.yaml
+# Shared configuration for Duckle + DuckQuery + Shaper
+
+# Where the shared DuckDB database lives
+duckdb_path: ./data/warehouse.duckdb
+
+# Where Duckle pipeline files are stored
+pipelines_dir: ./pipelines/
+
+# Where DuckQuery saved queries go
+queries_dir: ./queries/
+
+# Where Shaper .dashboard.sql files live
+dashboards_dir: ./dashboards/
+
+# DuckQuery service (runs via docker compose)
+duckquery:
+  port: 48001
+  data_dir: ./data/
+
+# Shaper service (runs via docker compose)
+shaper:
+  port: 5454
+  data_dir: ./data/
+
+# Duckle — runs as desktop app on host, not containerized
+# Point Duckle's workspace to ./pipelines/ and output to ./data/warehouse.duckdb
+duckle:
+  workspace_dir: ./pipelines/
+  duckdb_output: ./data/warehouse.duckdb

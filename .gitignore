@@ -1,0 +1,10 @@
+# DuckDB data — don't commit
+data/*.duckdb
+data/*.duckdb.wal
+
+# Docker volumes
+data/duckdb_extensions/
+
+# OS
+.DS_Store
+Thumbs.db
